@@ -1,0 +1,145 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: misp-files-pvc
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: misp
+  labels:
+    app: misp
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: misp
+  template:
+    metadata:
+      labels:
+        app: misp
+    spec:
+      serviceAccountName: misp-sa
+      enableServiceLinks: false
+      hostAliases:
+        - ip: "127.0.0.1"
+          hostnames:
+            - "misp-core"
+      containers:
+        - name: misp
+          image: ghcr.io/misp/misp-docker/misp-core:latest
+          ports:
+            - containerPort: 9002
+          env:
+            - name: MYSQL_HOST
+              value: "mariadb"
+            - name: MYSQL_PORT
+              value: "3306"
+            - name: REDIS_HOST
+              value: "redis"
+            - name: REDIS_PORT
+              value: "6379"
+          envFrom:
+            - secretRef:
+                name: misp-secrets
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "1Gi"
+            limits:
+              cpu: "2"
+              memory: "3Gi"
+          readinessProbe:
+            tcpSocket:
+              port: 9002
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          volumeMounts:
+            - name: misp-files
+              mountPath: /var/www/MISP/app/files
+        - name: misp-nginx
+          image: ghcr.io/misp/misp-docker/misp-nginx:latest
+          ports:
+            - containerPort: 8080
+          env:
+            - name: FASTCGI_LISTEN
+              value: "127.0.0.1:9002"
+          envFrom:
+            - secretRef:
+                name: misp-secrets
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          readinessProbe:
+            tcpSocket:
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          volumeMounts:
+            - name: nginx-conf
+              mountPath: /etc/nginx/conf.d
+            - name: nginx-cache
+              mountPath: /var/cache/nginx
+            - name: nginx-tmp
+              mountPath: /tmp
+      volumes:
+        - name: misp-files
+          persistentVolumeClaim:
+            claimName: misp-files-pvc
+        - name: nginx-conf
+          emptyDir: {}
+        - name: nginx-cache
+          emptyDir: {}
+        - name: nginx-tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: misp
+spec:
+  selector:
+    app: misp
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: misp
+spec:
+  to:
+    kind: Service
+    name: misp
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
