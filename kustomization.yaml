@@ -1,14 +1,7 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
+
 namespace: misp-lab
-
-secretGenerator:
-  - name: misp-secrets
-    envs:
-      - .env
-
-generatorOptions:
-  disableNameSuffixHash: true
 
 resources:
   - security/serviceaccount.yaml
@@ -17,3 +10,26 @@ resources:
   - db/mariadb.yaml
   - redis/redis.yaml
   - misp/misp.yaml
+
+generatorOptions:
+  disableNameSuffixHash: true
+
+configMapGenerator:
+  - name: misp-config
+    envs:
+      - config/misp-config.env
+
+secretGenerator:
+  - name: misp-secrets
+    envs:
+      - .env
+
+images:
+  - name: quay.io/sclorg/mariadb-1011-c10s
+    digest: sha256:94492b6dab4c7bf50362738bcf1135c4e942f7b184853a3fef816fe2ef43bd59
+  - name: quay.io/sclorg/redis-7-c9s
+    digest: sha256:d772acab11507231a2b152850f47c8b9b859dedb6652ca624949e97cb28c5e6f
+  - name: ghcr.io/misp/misp-docker/misp-core
+    digest: sha256:06d9ce75363b7cba996ae1b6cf0de88c14c4650dbeb8b4efd0d9c727e7797b4e
+  - name: ghcr.io/misp/misp-docker/misp-nginx
+    digest: sha256:064a0ab20f5a363c6e41ab78e027dc5c0f1f338596de9a94a189e928cdf60b89

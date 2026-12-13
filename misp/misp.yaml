@@ -47,6 +47,8 @@ spec:
             - name: REDIS_PORT
               value: "6379"
           envFrom:
+            - configMapRef:
+                name: misp-config
             - secretRef:
                 name: misp-secrets
           securityContext:
@@ -63,11 +65,21 @@ spec:
             limits:
               cpu: "2"
               memory: "3Gi"
+          startupProbe:
+            tcpSocket:
+              port: 9002
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            failureThreshold: 30
           readinessProbe:
             tcpSocket:
               port: 9002
-            initialDelaySeconds: 15
             periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: 9002
+            periodSeconds: 20
+            failureThreshold: 3
           volumeMounts:
             - name: misp-files
               mountPath: /var/www/MISP/app/files
@@ -79,6 +91,8 @@ spec:
             - name: FASTCGI_LISTEN
               value: "127.0.0.1:9002"
           envFrom:
+            - configMapRef:
+                name: misp-config
             - secretRef:
                 name: misp-secrets
           securityContext:
@@ -100,6 +114,12 @@ spec:
               port: 8080
             initialDelaySeconds: 5
             periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            failureThreshold: 3
           volumeMounts:
             - name: nginx-conf
               mountPath: /etc/nginx/conf.d

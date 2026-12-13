@@ -26,12 +26,15 @@ spec:
       labels:
         app: mariadb
     spec:
+      serviceAccountName: misp-sa
       containers:
         - name: mariadb
           image: quay.io/sclorg/mariadb-1011-c10s
           ports:
             - containerPort: 3306
           envFrom:
+            - configMapRef:
+                name: misp-config
             - secretRef:
                 name: misp-secrets
           securityContext:
@@ -41,11 +44,24 @@ spec:
               drop: ["ALL"]
             seccompProfile:
               type: RuntimeDefault
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
           readinessProbe:
-            exec:
-              command: ["bash", "-c", "mysqladmin ping -h 127.0.0.1 -u$MYSQL_USER -p$MYSQL_PASSWORD"]
-            initialDelaySeconds: 15
+            tcpSocket:
+              port: 3306
+            initialDelaySeconds: 10
             periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: 3306
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            failureThreshold: 3
           volumeMounts:
             - name: mariadb-data
               mountPath: /var/lib/mysql/data
