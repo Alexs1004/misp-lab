@@ -1,39 +1,39 @@
-# Intégration SOC : IBM QRadar, Cortex XSOAR & PyMISP
+# SOC Integration: IBM QRadar, Cortex XSOAR & PyMISP
 
-Une instance MISP isolée n'apporte de valeur opérationnelle que lorsqu'elle est interconnectée de façon bidirectionnelle avec la stack de détection et de réponse du SOC.
+A standalone MISP instance only delivers operational value when integrated bidirectionally with the SOC detection and response stack.
 
-## 1. Architecture cible des flux CTI
+## 1. Target CTI Dataflow Architecture
 
 ```mermaid
 flowchart LR
-  Feeds[Feeds OSINT & ISAC Sectoriels] -->|Import filtré| MISP[MISP sur OpenShift]
-  MISP <-->|API REST / PyMISP| XSOAR[Palo Alto Cortex XSOAR]
-  MISP -->|Export IoC to_ids=true| QRadar[IBM QRadar Reference Sets]
-  XSOAR -->|Enrichissement & Playbooks| QRadar
+  Feeds[OSINT & Sector ISAC Feeds] -->|Filtered Import| MISP[MISP on OpenShift]
+  MISP <-->|REST API / PyMISP| XSOAR[Palo Alto Cortex XSOAR]
+  MISP -->|Export IoCs to_ids=true| QRadar[IBM QRadar Reference Sets]
+  XSOAR -->|Enrichment & Playbooks| QRadar
   XSOAR -->|Hashes: Block List| XDR[Palo Alto Cortex XDR]
-  XSOAR -->|IP / Domaines: EDL| FW[Pare-feu / Proxy]
+  XSOAR -->|IPs / Domains: EDL| FW[Firewall / Proxy]
 ```
 
-## 2. Cas d'usage SOC
+## 2. SOC Use Cases
 
-| Flux | Outils | Mécanisme & Valeur métier |
+| Flow | Tools | Mechanism & Business Value |
 | :--- | :--- | :--- |
-| **Enrichissement d'alertes** | Cortex XSOAR → MISP | À la réception d'une alerte, le playbook interroge MISP (IP, domaine, hash, URL) et remonte immédiatement le contexte : campagne, groupe APT (Galaxies), tactiques MITRE ATT&CK et classification TLP. |
-| **Détection proactive (SIEM)** | MISP → IBM QRadar | Synchronisation des attributs qualifiés (`to_ids=true`) via le module *QRadar Reference Set Publish* (API 20.0) vers les **Reference Sets** QRadar (max 100 valeurs uniques par appel) pour alimenter les règles de corrélation. |
-| **Blocage & détection (EDR / Réseau)** | MISP → XSOAR → Cortex XDR / FW | **Hashes** poussés en *Block List* (*Response Actions*) pour bloquer l'exécution ; **IP / domaines C2** envoyés en listes dynamiques (**EDL**) vers pare-feu/proxy. Dans Cortex XDR, les règles **IOC** servent à la détection/alerte uniquement, et les **BIOC** aux comportements (processus, fichiers, registre, réseau). |
-| **Capitalisation post-incident** | XSOAR / PyMISP → MISP | À la clôture d'une investigation L1/L2, création automatisée d'un événement MISP tagué pour protéger immédiatement le reste du SI et partager avec les cercles de confiance. |
+| **Alert Enrichment** | Cortex XSOAR → MISP | Upon receiving an alert, the playbook queries MISP (IP, domain, hash, URL) and immediately surfaces context: campaign, APT group (Galaxies), MITRE ATT&CK techniques, and TLP classification. |
+| **Proactive Detection (SIEM)** | MISP → IBM QRadar | Synchronizes qualified attributes (`to_ids=true`) via the *QRadar Reference Set Publish* module (API 20.0) into QRadar **Reference Sets** (max 100 unique values per call) to feed correlation rules. |
+| **Blocking & Detection (EDR / Network)** | MISP → XSOAR → Cortex XDR / FW | **Hashes** pushed to the *Block List* (*Response Actions*) to block execution; **C2 IPs / domains** published to External Dynamic Lists (**EDL**) for firewalls/proxies. In Cortex XDR, **IOC** rules are for detection/alerting only, while **BIOC** rules cover behavioral patterns (processes, files, registry, network). |
+| **Post-Incident Capitalization** | XSOAR / PyMISP → MISP | Upon closing an L1/L2 investigation, automatically creates a tagged MISP event to protect the rest of the infrastructure immediately and share with trusted circles. |
 
-## 3. Gouvernance des IoC & maîtrise des faux positifs
+## 3. IoC Governance & False-Positive Control
 
-En environnement bancaire, l'enjeu majeur est d'éviter d'injecter des flux publics bruyants en détection automatique :
-- **Filtrage strict avant export SIEM/EDR :** Exporter uniquement les attributs non supprimés portant `to_ids=true`, issus d'événements publiés (`published=1`) et validés par des sources de confiance. Le connecteur *QRadar Reference Set Publish* (`misp-modules`, API 20.0) maintient la vérification TLS active (`QRADAR_CA_BUNDLE` possible pour une CA interne) et accepte au plus **100 valeurs uniques par invocation**.
-- **Warninglists actives :** Filtrage systématique contre les listes d'exclusion MISP (plages Google, Microsoft, Cloudflare, DNS publics) pour prévenir tout blocage de service légitime.
-- **TTL & expiration côté QRadar :** Les *Decaying Models* MISP ne suffisent pas seuls à éviter la saturation du SIEM, car *QRadar Reference Set Publish* ajoute/met à jour les entrées sans TTL par indicateur ni suppression/purge lors d'un retrait côté MISP. Configurer la politique d'expiration (`FIRST_SEEN` ou `LAST_SEEN`) directement sur le *Reference Set* QRadar (et prévoir une procédure de retrait si nécessaire).
-- **Cloisonnement TLP 2.0 & `distribution` :** Un tag `tlp:*` exprime un cadre de partage mais **n'applique aucun contrôle d'accès** dans MISP ; le champ `distribution` doit être aligné séparément (`distribution=0` *Your organisation only* pour `TLP:RED` / `TLP:AMBER+STRICT` ou un usage strictement interne, `distribution=4` *Sharing group* pour `TLP:AMBER` partagé avec des partenaires désignés).
+In a banking environment, the primary challenge is preventing noisy public feeds from entering automated detection:
+- **Strict filtering before SIEM/EDR export:** Export only non-deleted attributes with `to_ids=true`, from published events (`published=1`), validated by trusted sources. The *QRadar Reference Set Publish* connector (`misp-modules`, API 20.0) keeps TLS verification enabled (`QRADAR_CA_BUNDLE` supported for internal CAs) and accepts at most **100 unique values per invocation**.
+- **Active Warninglists:** Systematically filter against MISP exclusion lists (Google, Microsoft, Cloudflare ranges, public DNS) to prevent blocking legitimate services.
+- **QRadar-side TTL & expiration:** MISP *Decaying Models* alone are not enough to prevent SIEM saturation, because *QRadar Reference Set Publish* adds/updates entries without per-indicator TTL or deletion/purge when removed from MISP. Configure the expiration policy (`FIRST_SEEN` or `LAST_SEEN`) directly on the QRadar *Reference Set* (and define a removal procedure if needed).
+- **TLP 2.0 & `distribution` isolation:** A `tlp:*` tag defines sharing rules but **does not enforce access control** in MISP; the `distribution` field must be aligned separately (`distribution=0` *Your organisation only* for `TLP:RED` / `TLP:AMBER+STRICT` or strictly internal use; `distribution=4` *Sharing group* for `TLP:AMBER` shared with designated partners).
 
-## 4. Démonstration locale (PyMISP)
+## 4. Local Demo (PyMISP)
 
-Le script `scripts/push-ioc.py` reproduit le comportement d'un playbook Cortex XSOAR créant un événement enrichi via l'API HTTPS de MISP :
+The `scripts/push-ioc.py` script replicates a Cortex XSOAR playbook creating an enriched event through the MISP HTTPS API:
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate

@@ -1,53 +1,53 @@
-# Architecture & Contrôles de Sécurité (DevSecOps)
+# Security Architecture & Controls (DevSecOps)
 
-Ce document détaille les choix de durcissement appliqués au déploiement **MISP sur Red Hat OpenShift** et la trajectoire cible pour une mise en production en environnement bancaire/régulé.
+This document details the hardening controls applied to the **MISP on Red Hat OpenShift** deployment and the target path for production in a regulated banking environment.
 
-## 1. Matrice Menaces → Contrôles OpenShift
+## 1. Threat-to-Control Matrix (OpenShift)
 
-| Menace | Contrôle implémenté (PoC) | Preuve / Fichier |
+| Threat | Implemented Control (PoC) | Evidence / File |
 | :--- | :--- | :--- |
-| Élévation de privilèges / Évasion de conteneur | SCC `restricted-v2` sur tous les pods applicatifs (`runAsNonRoot: true`, `allowPrivilegeEscalation: false`, `capabilities.drop: ["ALL"]`, `seccompProfile: RuntimeDefault`, UID aléatoire `> 1000000000`) | `scripts/verify-security.sh` |
-| Mouvement latéral vers la BDD / Redis | `NetworkPolicy` *Default Deny All* (Ingress + Egress) + liste blanche stricte (`allow-dns-egress` vers `openshift-dns`, `allow-misp-traffic` depuis le routeur OpenShift, `app: misp` uniquement vers `mariadb:3306` et `redis:6379`) | `security/networkpolicies.yaml` |
-| Fuite de secrets & mélange de config | Modèle *Zero-Secret* : séparation stricte `ConfigMap` (`config/misp-config.env` via `configMapGenerator`) / `Secret` (`.env` hors Git via `secretGenerator` à partir de `.env.example`) | `.gitignore`, `kustomization.yaml` |
-| Exposition inutile des services & collision d'env | `enableServiceLinks: false` sur le pod MISP + déclaration explicite de `REDIS_PORT=6379` et `MYSQL_PORT=3306` | `misp/misp.yaml` |
-| Dérive de version (Supply Chain) | Images figées par digest immuable `@sha256:...` dans Kustomize (aucun tag `:latest` actif en déploiement) | `kustomization.yaml` |
-| Indisponibilité au démarrage / faux `502` | `startupProbe`, `readinessProbe` et `livenessProbe` TCP sur `mariadb`, `redis`, `misp` (PHP-FPM `:9002`) et `misp-nginx` (`:8080`) | `db/mariadb.yaml`, `redis/redis.yaml`, `misp/misp.yaml` |
-| Épuisement des ressources (DoS interne) | `LimitRange` par conteneur + `ResourceQuota` sur le namespace `misp-lab` (CPU, RAM, PVC) | `security/quotas.yaml` |
-| Interception du trafic (MitM) | `Route` OpenShift avec terminaison TLS `edge` et redirection forcée HTTP → HTTPS (`insecureEdgeTerminationPolicy: Redirect`) | `misp/misp.yaml` |
-| Accès sur-privilégié à l'API cluster | `ServiceAccount` dédié `misp-sa` sans aucun rôle `cluster-admin` ni dérogation `anyuid` | `security/serviceaccount.yaml` |
+| Privilege escalation / Container escape | `restricted-v2` SCC on all application pods (`runAsNonRoot: true`, `allowPrivilegeEscalation: false`, `capabilities.drop: ["ALL"]`, `seccompProfile: RuntimeDefault`, random UID `> 1000000000`) | `scripts/verify-security.sh` |
+| Lateral movement to DB / Redis | *Default Deny All* `NetworkPolicy` (Ingress + Egress) + strict allowlist (`allow-dns-egress` to `openshift-dns`, `allow-misp-traffic` from OpenShift router, `app: misp` only to `mariadb:3306` and `redis:6379`) | `security/networkpolicies.yaml` |
+| Secret leakage & config sprawl | *Zero-Secret* model: strict split between `ConfigMap` (`config/misp-config.env` via `configMapGenerator`) and `Secret` (`.env` excluded from Git via `secretGenerator` from `.env.example`) | `.gitignore`, `kustomization.yaml` |
+| Unnecessary service exposure & env collision | `enableServiceLinks: false` on the MISP pod + explicit `REDIS_PORT=6379` and `MYSQL_PORT=3306` declarations | `misp/misp.yaml` |
+| Version drift (Supply Chain) | Images pinned by immutable `@sha256:...` digest in Kustomize (no active `:latest` tag in deployment) | `kustomization.yaml` |
+| Startup downtime / false `502` errors | TCP `startupProbe`, `readinessProbe`, and `livenessProbe` on `mariadb`, `redis`, `misp` (PHP-FPM `:9002`), and `misp-nginx` (`:8080`) | `db/mariadb.yaml`, `redis/redis.yaml`, `misp/misp.yaml` |
+| Resource exhaustion (internal DoS) | Per-container `LimitRange` + namespace `ResourceQuota` on `misp-lab` (CPU, RAM, PVC) | `security/quotas.yaml` |
+| Traffic interception (MitM) | OpenShift `Route` with `edge` TLS termination and forced HTTP → HTTPS redirection (`insecureEdgeTerminationPolicy: Redirect`) | `misp/misp.yaml` |
+| Over-privileged cluster API access | Dedicated `misp-sa` `ServiceAccount` with no `cluster-admin` role and no `anyuid` exception | `security/serviceaccount.yaml` |
 
-## 2. Décisions d'architecture clés (ADR)
+## 2. Key Architecture Decision Records (ADR)
 
-### Pattern Sidecar `restricted-v2` (NGINX + PHP-FPM)
-- **Séparation des responsabilités :** `misp-core` exécute uniquement PHP-FPM sur le port `9002` ; `misp-nginx` assure le frontal HTTP sur le port non privilégié `8080`.
-- **Surface d'attaque réduite :** PHP-FPM n'est jamais exposé par un `Service` Kubernetes ; le trafic FastCGI reste confiné sur la boucle locale du pod (`127.0.0.1:9002`, résolu via `hostAliases`).
-- **Zéro dérogation SCC :** Contrairement aux déploiements monolithiques classiques nécessitant `anyuid`, tous les pods applicatifs (MariaDB, Redis, MISP Core, NGINX) tournent sous `restricted-v2`.
-- **Sondes de cycle de vie :** Une `startupProbe` laisse le temps d'initialisation à PHP-FPM avant d'activer les `readinessProbe` et `livenessProbe`, évitant les `502 Bad Gateway` et les redémarrages prématurés.
+### `restricted-v2` Sidecar Pattern (NGINX + PHP-FPM)
+- **Separation of concerns:** `misp-core` runs PHP-FPM only on port `9002`; `misp-nginx` serves as the HTTP frontend on unprivileged port `8080`.
+- **Reduced attack surface:** PHP-FPM is never exposed via a Kubernetes `Service`; FastCGI traffic remains confined to the pod loopback interface (`127.0.0.1:9002`, resolved via `hostAliases`).
+- **Zero SCC exceptions:** Unlike traditional monolithic deployments requiring `anyuid`, all application pods (MariaDB, Redis, MISP Core, NGINX) run under `restricted-v2`.
+- **Lifecycle probes:** A `startupProbe` gives PHP-FPM time to initialize before enabling `readinessProbe` and `livenessProbe`, preventing `502 Bad Gateway` responses and premature restarts.
 
-### Correction `enableServiceLinks: false`
-- Par défaut, Kubernetes injecte `REDIS_PORT=tcp://<ClusterIP>:6379` lorsqu'un service nommé `redis` existe dans le namespace.
-- Cette collision cassait la directive PHP-FPM `session.save_path` (`tcp://redis:tcp://...`), provoquant des rejets `403` sur l'API.
-- Désactiver `enableServiceLinks` et déclarer explicitement `REDIS_PORT=6379` et `MYSQL_PORT=3306` résout le bug de manière déclarative tout en réduisant l'exposition des métadonnées réseau internes.
+### `enableServiceLinks: false` Fix
+- By default, Kubernetes injects `REDIS_PORT=tcp://<ClusterIP>:6379` when a service named `redis` exists in the namespace.
+- This collision broke the PHP-FPM `session.save_path` directive (`tcp://redis:tcp://...`), causing HTTP `403` errors on the API.
+- Disabling `enableServiceLinks` and explicitly declaring `REDIS_PORT=6379` and `MYSQL_PORT=3306` resolves the issue declaratively while limiting exposure of internal network metadata.
 
-### Traçabilité Supply Chain (digests `@sha256`)
-- L'utilisation initiale de `:latest` sur `misp-docker` a déclenché une bascule non planifiée de MISP 2.5 vers 3.0 lors d'un redéploiement, imposant une migration irréversible du schéma SQL.
-- Figer les images par digest `@sha256:...` dans `kustomization.yaml` garantit des déploiements reproductibles et évite toute montée de version majeure imprévue.
+### Supply Chain Traceability (`@sha256` Digests)
+- Initial use of `:latest` on `misp-docker` triggered an unplanned jump from MISP 2.5 to 3.0 during a redeployment, forcing an irreversible SQL schema migration.
+- Pinning images by `@sha256:...` digest in `kustomization.yaml` ensures reproducible deployments and prevents unexpected major version upgrades.
 
-## 3. Validation automatisée
+## 3. Automated Validation
 
 ```bash
-# Vérification SCC, UID non-root et blocage NetworkPolicy
+# Verify SCC, non-root UID, and NetworkPolicy enforcement
 ./scripts/verify-security.sh
 
-# Scan Trivy directement sur les digests figés résolus par Kustomize
+# Run Trivy directly against the pinned digests resolved by Kustomize
 oc kustomize . | awk '/image:/{print $2}' | sort -u | xargs -I{} trivy image --severity HIGH,CRITICAL {}
 ```
 
-## 4. Trajectoire Production (Cible Entreprise / Bancaire)
+## 4. Production Path (Enterprise / Banking Target)
 
-Pour transposer ce PoC sur un cluster OpenShift de production :
-1. **Opérateurs OLM (OperatorHub) :** Remplacer les manifestes statiques MariaDB et Redis par des Opérateurs certifiés (MariaDB Operator / Redis Enterprise ou équivalent) pour automatiser la haute disponibilité multi-AZ, les sauvegardes chiffrées et les mises à jour mineures.
-2. **Gestion externe des secrets :** Remplacer `secretGenerator` + `.env` par **External Secrets Operator (ESO)** connecté à HashiCorp Vault ou CyberArk (rotation automatique des mots de passe BDD et clés API).
-3. **Chiffrement bout en bout (`reencrypt`) :** Passer la Route OpenShift de `edge` à `reencrypt` avec certificats signés par la PKI interne (cert-manager) jusque dans `misp-nginx`.
-4. **Authentification & RBAC applicatif :** Activer le SSO d'entreprise (OIDC/SAML). Les *advanced authkeys* étant obligatoires dans MISP 3.0, restreindre chaque clé API SOAR/SIEM par adresse IP (`allowed_ips`) et privilégier des clés en lecture seule (`read_only`) pour l'enrichissement.
-5. **Sécurité Supply Chain & Runtime :** Miroir privé d'images signées (Cosign), scan Trivy bloquant en CI/CD et détection comportementale runtime via **Red Hat Advanced Cluster Security (RHACS)**.
+To promote this PoC to a production OpenShift cluster:
+1. **OLM Operators (OperatorHub):** Replace static MariaDB and Redis manifests with certified Operators (MariaDB Operator / Redis Enterprise or equivalent) to automate multi-AZ high availability, encrypted backups, and minor upgrades.
+2. **External Secret Management:** Replace `secretGenerator` + `.env` with **External Secrets Operator (ESO)** integrated with HashiCorp Vault or CyberArk (automated rotation of DB passwords and API keys).
+3. **End-to-End Encryption (`reencrypt`):** Upgrade the OpenShift Route from `edge` to `reencrypt` using certificates signed by the internal PKI (`cert-manager`) down to `misp-nginx`.
+4. **Authentication & Application RBAC:** Enable enterprise SSO (OIDC/SAML). Since *advanced authkeys* are mandatory in MISP 3.0, restrict every SOAR/SIEM API key by IP address (`allowed_ips`) and favor read-only keys (`read_only`) for enrichment.
+5. **Supply Chain & Runtime Security:** Use a private mirror of signed images (Cosign), blocking Trivy scans in CI/CD, and runtime behavioral detection via **Red Hat Advanced Cluster Security (RHACS)**.
